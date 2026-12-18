@@ -29,6 +29,12 @@ from homeassistant.util.hass_dict import HassKey
 API_URL = "https://24.meest.com/api/v1"
 REFRESH_URL = f"{API_URL}/jwt/refresh"
 PARCELS_URL = f"{API_URL}/all-shipment"
+DETAILS_URL = f"{API_URL}/parcel/get-parcel"
+DETAILS_EXT_URL = f"{API_URL}/parcel/get-parcel-ext"
+STORAGE_URL = f"{API_URL}/continued-storage/parcel-extension-date"
+INCOMING: dict[str, Any] = {"to_me": 1}
+# Made in the account, not handed over yet
+TO_SEND: dict[str, Any] = {"from_me": 1, "status": 2}
 COOKIE = "refresh_token"
 # The API takes only 10, 50 or 100
 PAGE_SIZE = 100
@@ -139,7 +145,7 @@ def get_session(hass: HomeAssistant) -> aiohttp.ClientSession:
 
 
 class MeestClient:
-    """Reads the parcels coming to the account; renews the session as needed."""
+    """Reads the account's parcels; renews the session as needed."""
 
     def __init__(
         self,
@@ -154,7 +160,6 @@ class MeestClient:
         self._on_tokens = on_tokens
         self._lock = asyncio.Lock()
         self.last_status: int | None = None
-        self.last_count: int | None = None
         self.renewed: datetime | None = None
 
     @property
@@ -228,25 +233,50 @@ class MeestClient:
         """Renew the session: proves the token, and makes it ours."""
         await self.async_renew()
 
-    async def async_get_parcels(self) -> list[dict[str, Any]]:
-        """Every parcel coming to the account, page by page."""
+    async def async_get_parcels(
+        self, filters: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """The account's parcels, page by page: incoming ones unless `filters` say."""
         items: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
-            batch = await self._async_get_page(page)
+            batch = await self._async_get_page(filters or INCOMING, page)
             items.extend(batch)
             if len(batch) < PAGE_SIZE:
                 break
-        self.last_count = len(items)
         return items
 
-    async def _async_get_page(self, page: int) -> list[dict[str, Any]]:
-        access = await self._async_access()
-        status, data = await self._async_get(access, page)
-        if status in SESSION_EXPIRED:
-            access = await self._async_access(failed=access)
-            status, data = await self._async_get(access, page)
-            if status in SESSION_EXPIRED:
-                raise AuthFailed
+    async def async_get_details(self, kind: str, shipment_id: str) -> dict[str, Any]:
+        """What the parcel's page shows: its planned delivery date among others."""
+        url = DETAILS_URL if kind != "external" else DETAILS_EXT_URL
+        return await self._async_result(url, {"id": shipment_id, "type": kind})
+
+    async def async_get_storage(self, kind: str, shipment_id: str) -> dict[str, Any]:
+        """Until when a parcel at its branch is kept (`dateNow`).
+
+        What the storage extension dialog shows before anything is paid; it
+        extends nothing.
+        """
+        return await self._async_result(
+            STORAGE_URL, {"parcelID": shipment_id, "type": kind}
+        )
+
+    async def _async_result(self, url: str, form: dict[str, str]) -> dict[str, Any]:
+        status, data = await self._async_call(hdrs.METH_POST, url, form=form)
+        if status != 200:
+            raise ApiError(status)
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            raise ApiError(200, "unexpected response")
+        return result
+
+    async def _async_get_page(
+        self, filters: dict[str, Any], page: int
+    ) -> list[dict[str, Any]]:
+        status, data = await self._async_call(
+            hdrs.METH_GET,
+            PARCELS_URL,
+            params={**filters, "page": page, "resultsPerPage": PAGE_SIZE},
+        )
         if status != 200:
             raise ApiError(status)
 
@@ -256,16 +286,37 @@ class MeestClient:
             raise ApiError(200, "unexpected response")
         return items
 
-    async def _async_get(self, access: Token, page: int) -> tuple[int, Any]:
+    async def _async_call(
+        self,
+        method: str,
+        url: str,
+        params: dict[str, Any] | None = None,
+        form: dict[str, str] | None = None,
+    ) -> tuple[int, Any]:
+        """Call with the access token, renewing it once if it's turned down."""
+        access = await self._async_access()
+        status, data = await self._async_send(access, method, url, params, form)
+        if status in SESSION_EXPIRED:
+            access = await self._async_access(failed=access)
+            status, data = await self._async_send(access, method, url, params, form)
+            if status in SESSION_EXPIRED:
+                raise AuthFailed
+        return status, data
+
+    async def _async_send(
+        self,
+        access: Token,
+        method: str,
+        url: str,
+        params: dict[str, Any] | None,
+        form: dict[str, str] | None,
+    ) -> tuple[int, Any]:
         try:
-            async with self._session.get(
-                PARCELS_URL,
-                params={
-                    "lang": "uk",
-                    "to_me": 1,
-                    "page": page,
-                    "resultsPerPage": PAGE_SIZE,
-                },
+            async with self._session.request(
+                method,
+                url,
+                params={"lang": "uk", **(params or {})},
+                data=form,
                 headers={**self._headers, hdrs.AUTHORIZATION: f"Bearer {access.value}"},
                 timeout=TIMEOUT,
             ) as response:

@@ -1,4 +1,4 @@
-"""Sensors: parcels ready at each branch, parcels on their way, last update."""
+"""Sensors: parcels ready at each branch, on their way, to send; last update."""
 
 from __future__ import annotations
 
@@ -55,7 +55,13 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     added: set[str] = set()
 
-    async_add_entities([InTransitSensor(coordinator), LastUpdateSensor(coordinator)])
+    async_add_entities(
+        [
+            InTransitSensor(coordinator),
+            ToSendSensor(coordinator),
+            LastUpdateSensor(coordinator),
+        ]
+    )
 
     @callback
     def _add_new() -> None:
@@ -115,14 +121,15 @@ class ParcelsSensor(MeestSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        english = self.coordinator.english
         return {
             "parcels": [parcel.number for parcel in self._parcels],
-            "details": [parcel.details for parcel in self._parcels],
+            "details": [parcel.details(english) for parcel in self._parcels],
         }
 
 
 class DeliveredParcelsSensor(ParcelsSensor):
-    """Parcels waiting at a branch; unavailable while there are none."""
+    """Parcels waiting at a branch; 0 while there are none."""
 
     _attr_icon = "mdi:package-down"
 
@@ -136,8 +143,11 @@ class DeliveredParcelsSensor(ParcelsSensor):
 
     @property
     def available(self) -> bool:
-        """Keep the last known parcels through outages (see STALE_AFTER)."""
-        return self.coordinator.fresh and bool(self._parcels)
+        """Keep the last known parcels through outages (see STALE_AFTER).
+
+        A branch not picked in options is unavailable.
+        """
+        return self.coordinator.fresh and self.coordinator.is_tracked(self._branch_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -149,8 +159,24 @@ class DeliveredParcelsSensor(ParcelsSensor):
         }
 
 
-class InTransitSensor(ParcelsSensor):
-    """Incoming parcels on their way, 0 rather than unavailable."""
+class SummarySensor(ParcelsSensor):
+    """Parcels not at a branch yet; 0 rather than unavailable."""
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.fresh
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        expected = [parcel.expected for parcel in self._parcels if parcel.expected]
+        return {
+            **super().extra_state_attributes,
+            "next_expected": min(expected).isoformat() if expected else None,
+        }
+
+
+class InTransitSensor(SummarySensor):
+    """Incoming parcels on their way."""
 
     _attr_icon = "mdi:truck-delivery"
 
@@ -163,9 +189,18 @@ class InTransitSensor(ParcelsSensor):
     def _parcels(self) -> list[Parcel]:
         return self.coordinator.in_transit
 
+
+class ToSendSensor(SummarySensor):
+    """Parcels made in the account and not handed over yet."""
+
+    _attr_icon = "mdi:package-variant-closed"
+
+    def __init__(self, coordinator: MeestCoordinator) -> None:
+        super().__init__(coordinator, "parcels_to_send", "Parcels to send")
+
     @property
-    def available(self) -> bool:
-        return self.coordinator.fresh
+    def _parcels(self) -> list[Parcel]:
+        return self.coordinator.to_send
 
 
 class LastUpdateSensor(MeestSensor):

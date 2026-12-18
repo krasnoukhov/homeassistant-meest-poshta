@@ -7,20 +7,23 @@ from datetime import datetime
 import pytest
 
 from custom_components.meest_poshta.parcels import (
+    SENT,
     TZ,
     Branch,
     Parcel,
+    incoming_branches,
+    parse_date,
     parse_parcel,
     parse_parcels,
     ready_by_branch,
 )
 
-from . import ABROAD, IN_TRANSIT, READY, RECEIVED, SHIPMENTS, shipment
+from . import ABROAD, IN_TRANSIT, READY, RECEIVED, SHIPMENTS, TO_SEND, shipment
 
 
 def test_fixture() -> None:
     parcels = parse_parcels(SHIPMENTS)
-    assert [(p.number, p.category, p.status_name) for p in parcels] == [
+    assert [(p.number, p.category, p.status()) for p in parcels] == [
         ("MEEST0000001", "in_transit", "В дорозі"),
         ("MEEST0000002", "ready", "Готове до видачі"),
         ("CR000000003PL", "in_transit", "Прибуло в Україну"),
@@ -92,7 +95,7 @@ def test_international_statuses() -> None:
 
     def status(code: int) -> tuple[str, str]:
         parcel = parse_parcel(shipment(ABROAD, status=code))
-        return parcel.status_name, parcel.category
+        return parcel.status(), parcel.category
 
     assert status(11) == ("В дорозі Україною", "in_transit")
     assert status(13) == ("Відправлено з України", "in_transit")
@@ -104,24 +107,29 @@ def test_international_statuses() -> None:
 def test_courier() -> None:
     """Ready for the courier is still on its way, and has no branch."""
     parcel = parse_parcel(shipment(recipientAddressType="address"))
-    assert parcel.status_name == "Готове до доставки"
+    assert parcel.status() == "Готове до доставки"
+    assert parcel.status(english=True) == "Ready for delivery"
     assert parcel.branch is None
     assert not parcel.ready
     assert parcel.in_transit
 
 
 def test_details() -> None:
-    details = parse_parcel(READY).details
+    details = parse_parcel(READY).details()
     assert details == {
         "number": "MEEST0000002",
         "order_number": None,
         "status": "Готове до видачі",
         "status_code": "4",
         "category": "ready",
+        "description": "Книги",
         "created": "2026-12-09T12:00:00+02:00",
         "sent": "2026-12-09T18:00:00+02:00",
+        "expected": None,
         "received": None,
+        "returns_on": None,
         "sender": "Shop",
+        "recipient": "Тест Одержувач",
         "from": "Львів",
         "to": "Kyiv 7",
         "address": "вул. Хрещатик, 22",
@@ -130,7 +138,7 @@ def test_details() -> None:
         # Cash on delivery plus the delivery, the recipient's to pay
         "to_pay": 320.0,
     }
-    abroad = parse_parcel(ABROAD).details
+    abroad = parse_parcel(ABROAD).details()
     assert abroad["sender"] == "Shop EU"
     assert abroad["order_number"] == "ORDER0000003"
     assert abroad["to"] == "Odesa"
@@ -163,3 +171,68 @@ def test_same_id_other_type() -> None:
     """Domestic and international IDs are separate sequences."""
     parcels = parse_parcels([READY, shipment(ABROAD, id=READY["id"])])
     assert len(parcels) == 2
+
+
+def test_details_in_english() -> None:
+    """Statuses and where from in English; the rest as Meest has it."""
+    details = parse_parcel(READY).details(english=True)
+    assert details["status"] == "Ready for pickup"
+    assert details["from"] == "Lviv"
+    assert details["to"] == "Kyiv 7"
+    assert details["address"] == "вул. Хрещатик, 22"
+    assert parse_parcel(ABROAD).details(english=True)["status"] == "Arrived in Ukraine"
+
+
+def test_to_send() -> None:
+    parcel = parse_parcel(TO_SEND, SENT)
+    assert parcel.to_send
+    assert not parcel.in_transit
+    assert parcel.key == "sent:internal:1000005"
+    assert (parcel.kind, parcel.shipment_id) == ("internal", "1000005")
+    details = parcel.details()
+    assert details["status"] == "Створено"
+    assert details["recipient"] == "Друг"
+    assert details["to"] == "Trostianets 5"
+    # Its destination isn't a branch parcels come to
+    assert incoming_branches([parcel]) == {}
+
+
+def test_sent_and_incoming_kept_apart() -> None:
+    """A parcel to yourself is in both lists."""
+    incoming = parse_parcel(shipment(TO_SEND, status=3))
+    assert incoming.key != parse_parcel(TO_SEND, SENT).key
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-23T00:00:00", datetime(2026, 12, 23, tzinfo=TZ)),
+        ("2026-12-23 18:00:00", datetime(2026, 12, 23, 18, tzinfo=TZ)),
+        ("2026-12-23", datetime(2026, 12, 23, tzinfo=TZ)),
+        ("23.12.2026", datetime(2026, 12, 23, tzinfo=TZ)),
+        ("", None),
+        (None, None),
+        ("soon", None),
+    ],
+)
+def test_parse_date(value, expected) -> None:
+    assert parse_date(value) == expected
+
+
+def test_dates_round_trip() -> None:
+    parcel = parse_parcel(IN_TRANSIT).with_dates(
+        datetime(2026, 12, 23, tzinfo=TZ), datetime(2026, 12, 30, tzinfo=TZ)
+    )
+    assert parcel.details()["expected"] == "2026-12-23T00:00:00+02:00"
+    assert Parcel.from_dict(parcel.as_dict()) == parcel
+
+
+def test_restores_older_snapshot() -> None:
+    """0.1 stored the status name and none of the new fields."""
+    data = parse_parcel(READY).as_dict()
+    for key in ("description", "recipient", "expected", "returns_on", "direction"):
+        del data[key]
+    data["status_name"] = "Готове до видачі"
+    parcel = Parcel.from_dict(data)
+    assert parcel.ready
+    assert parcel.status() == "Готове до видачі"

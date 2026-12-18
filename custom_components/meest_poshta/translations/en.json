@@ -33,6 +33,24 @@
       "wrong_account": "This token belongs to another Meest account."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "description": "Pick the branches to have sensors for; pick none for all of them. A sensor of a branch you remove stays, unavailable.",
+        "data": {
+          "branches": "Branches",
+          "english": "Show in English"
+        },
+        "data_description": {
+          "english": "Statuses and the places parcels come from in English rather than Meest's Ukrainian. Changes the values of existing attributes."
+        }
+      }
+    },
+    "abort": {
+      "not_loaded": "The integration isn't loaded. Fix its setup first."
+    }
+  },
   "issues": {
     "reauth_required": {
       "title": "Sign in to Meest again for {name}",

@@ -15,9 +15,26 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import AuthFailed, MeestClient, MeestError
-from .const import DOMAIN, EVENT_PARCEL_STATUS, LOGIN_URL, STALE_AFTER, UPDATE_INTERVAL
-from .parcels import Branch, Parcel, incoming_branches, parse_parcels, ready_by_branch
+from .api import TO_SEND, AuthFailed, MeestClient, MeestError
+from .const import (
+    CONF_BRANCHES,
+    CONF_ENGLISH,
+    DOMAIN,
+    EVENT_PARCEL_STATUS,
+    LOGIN_URL,
+    STALE_AFTER,
+    UPDATE_INTERVAL,
+)
+from .parcels import (
+    INCOMING,
+    SENT,
+    Branch,
+    Parcel,
+    incoming_branches,
+    parse_date,
+    parse_parcels,
+    ready_by_branch,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,7 +69,7 @@ def auth_failed(hass: HomeAssistant, entry: ConfigEntry) -> ConfigEntryAuthFaile
 
 
 class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
-    """Polls the parcels coming to the account."""
+    """Polls the parcels coming to the account and the ones made to send."""
 
     config_entry: MeestConfigEntry
 
@@ -68,6 +85,8 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
         )
         self.client = client
         self.last_success: datetime | None = None
+        # Shipments in the last answer, by direction
+        self.records: dict[str, int] = {}
         # Every branch parcels went to, so sensors come back after a restart
         # while their branch has nothing ready
         self.known_branches: dict[str, Branch] = {}
@@ -90,12 +109,33 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
         return dt_util.utcnow() - self.last_success < STALE_AFTER
 
     @property
+    def english(self) -> bool:
+        return bool(self.config_entry.options.get(CONF_ENGLISH, False))
+
+    @property
+    def tracked(self) -> set[str]:
+        """Branch IDs picked in options; empty means all."""
+        return set(self.config_entry.options.get(CONF_BRANCHES, []))
+
+    def is_tracked(self, branch_id: str) -> bool:
+        return not self.tracked or branch_id in self.tracked
+
+    @property
     def ready(self) -> dict[str, list[Parcel]]:
         return ready_by_branch(self.data or [])
 
     @property
     def in_transit(self) -> list[Parcel]:
-        return [parcel for parcel in self.data or [] if parcel.in_transit]
+        return [
+            parcel
+            for parcel in self.data or []
+            if parcel.in_transit
+            and (parcel.branch is not None and self.is_tracked(parcel.branch.id))
+        ]
+
+    @property
+    def to_send(self) -> list[Parcel]:
+        return [parcel for parcel in self.data or [] if parcel.to_send]
 
     async def async_load(self) -> None:
         """Read what the last run kept; its parcels wait for async_restore."""
@@ -118,7 +158,11 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
 
     async def _async_update_data(self) -> list[Parcel]:
         try:
-            items = await self.client.async_get_parcels()
+            incoming = await self.client.async_get_parcels()
+            to_send = await self.client.async_get_parcels(TO_SEND)
+            parcels = await self._async_add_dates(
+                parse_parcels(incoming, INCOMING) + parse_parcels(to_send, SENT)
+            )
         except AuthFailed as err:
             raise auth_failed(self.hass, self.config_entry) from err
         except MeestError as err:
@@ -126,11 +170,42 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
 
         ir.async_delete_issue(self.hass, DOMAIN, issue_id(self.config_entry))
         self.last_success = dt_util.utcnow()
-        parcels = parse_parcels(items)
+        self.records = {INCOMING: len(incoming), SENT: len(to_send)}
         self.known_branches = {**self.known_branches, **incoming_branches(parcels)}
         self._fire_status_events(parcels)
         self._save(parcels)
         return parcels
+
+    async def _async_add_dates(self, parcels: list[Parcel]) -> list[Parcel]:
+        """The planned delivery and storage dates, one call per parcel.
+
+        Only the list is essential: if a call fails, the parcel keeps what the
+        last answer had.
+        """
+        before = {parcel.key: parcel for parcel in self.data or []}
+        result = []
+        for parcel in parcels:
+            last = before.get(parcel.key)
+            expected = last.expected if last else None
+            returns_on = last.returns_on if last else None
+            try:
+                if parcel.in_transit or parcel.to_send:
+                    details = await self.client.async_get_details(
+                        parcel.kind, parcel.shipment_id
+                    )
+                    expected = parse_date(details.get("delivery_date"))
+                elif parcel.ready and not parcel.international:
+                    # Meest has no storage dates for international parcels
+                    storage = await self.client.async_get_storage(
+                        parcel.kind, parcel.shipment_id
+                    )
+                    returns_on = parse_date(storage.get("dateNow"))
+            except AuthFailed:
+                raise
+            except MeestError as err:
+                _LOGGER.debug("No dates for a parcel: %s", err)
+            result.append(parcel.with_dates(expected, returns_on))
+        return result
 
     @callback
     def _async_refresh_finished(self) -> None:
@@ -142,12 +217,18 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
     @callback
     def _fire_status_events(self, parcels: list[Parcel]) -> None:
         """Fire an event for each parcel whose status changed or that is new."""
-        statuses = {parcel.key: parcel.status_code for parcel in parcels}
+        statuses = {
+            parcel.key: parcel.status_code
+            for parcel in parcels
+            if parcel.direction == INCOMING
+        }
         previous, self._statuses = self._statuses, statuses
         if previous is None:
             # Nothing to compare the first update with
             return
         for parcel in parcels:
+            if parcel.direction != INCOMING:
+                continue
             before = previous.get(parcel.key)
             if before == parcel.status_code:
                 continue
@@ -157,7 +238,7 @@ class MeestCoordinator(DataUpdateCoordinator[list[Parcel]]):
                     "entry_id": self.config_entry.entry_id,
                     "direction": "incoming",
                     "previous_status_code": before,
-                    **parcel.details,
+                    **parcel.details(self.english),
                 },
             )
 

@@ -5,6 +5,8 @@ from datetime import timedelta
 DOMAIN = "meest_poshta"
 
 CONF_REFRESH_TOKEN = "refresh_token"
+CONF_BRANCHES = "branches"
+CONF_ENGLISH = "english"
 
 UPDATE_INTERVAL = timedelta(minutes=15)
 # Keep the last known parcels through outages up to this long

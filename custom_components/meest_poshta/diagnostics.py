@@ -27,7 +27,7 @@ async def async_get_config_entry_diagnostics(
         "access_token": _token(client.access),
         "renewed": client.renewed.isoformat() if client.renewed else None,
         "last_http_status": client.last_status,
-        "records": client.last_count,
+        "records": coordinator.records,
         "last_success": (
             coordinator.last_success.isoformat() if coordinator.last_success else None
         ),
@@ -35,6 +35,11 @@ async def async_get_config_entry_diagnostics(
         "parcels": len(parcels),
         "ready": sum(len(x) for x in coordinator.ready.values()),
         "in_transit": len(coordinator.in_transit),
-        "statuses": sorted({f"{x.category}:{x.status_code}" for x in parcels}),
+        "to_send": len(coordinator.to_send),
+        "statuses": sorted(
+            {f"{x.direction}:{x.category}:{x.status_code}" for x in parcels}
+        ),
+        "with_expected": sum(1 for x in parcels if x.expected),
+        "with_returns_on": sum(1 for x in parcels if x.returns_on),
         "branches": len(coordinator.known_branches),
     }
