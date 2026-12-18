@@ -13,7 +13,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.meest_poshta.const import CONF_REFRESH_TOKEN, DOMAIN
+from custom_components.meest_poshta.const import (
+    CONF_BRANCHES,
+    CONF_ENGLISH,
+    CONF_REFRESH_TOKEN,
+    DOMAIN,
+)
 
 from . import CUSTOMER_ID, KYIV_SENSOR, add_entry, make_token, setup_entry
 from .conftest import FakeApi
@@ -41,6 +46,8 @@ async def test_setup(hass: HomeAssistant, api: FakeApi) -> None:
     assert data[CONF_REFRESH_TOKEN] in api.refresh_tokens
     assert data[CONF_REFRESH_TOKEN] != pasted
     assert data[CONF_ACCESS_TOKEN] == api.access
+    # English unless Home Assistant speaks Ukrainian
+    assert result["result"].options == {CONF_ENGLISH: True}
     await hass.async_block_till_done()
     # Setup reads with the stored access token, no second renewal
     assert api.renewals == 1
@@ -134,3 +141,36 @@ async def test_reauth_wrong_account(hass: HomeAssistant, api: FakeApi) -> None:
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_account"
     assert other in api.refresh_tokens
+
+
+async def test_new_entry_in_ukrainian(hass: HomeAssistant, api: FakeApi) -> None:
+    hass.config.language = "uk"
+    result = await _user_step(hass, api.new_session())
+    assert result["result"].options == {CONF_ENGLISH: False}
+
+
+async def test_options(hass: HomeAssistant, api: FakeApi) -> None:
+    entry = await setup_entry(hass, api)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    schema = result["data_schema"].schema
+    [branches] = [key for key in schema if key == CONF_BRANCHES]
+    options = schema[branches].config["options"]
+    # Every branch parcels came to, not only ones with a parcel waiting
+    assert [x["label"] for x in options] == [
+        "Kyiv 7 · вул. Хрещатик, 22",
+        "Odesa",
+    ]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_BRANCHES: ["7@Київ"], CONF_ENGLISH: True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {CONF_BRANCHES: ["7@Київ"], CONF_ENGLISH: True}
+
+
+async def test_options_not_loaded(hass: HomeAssistant, api: FakeApi) -> None:
+    entry = add_entry(hass, make_token())
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_loaded"

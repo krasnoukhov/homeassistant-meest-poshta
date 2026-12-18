@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.meest_poshta.api import (
     PAGE_SIZE,
+    TO_SEND as TO_SEND_FILTER,
     USER_AGENT,
     ApiError,
     AuthFailed,
@@ -25,7 +26,7 @@ from custom_components.meest_poshta.api import (
     get_session,
 )
 
-from . import CUSTOMER_ID, make_token, shipment
+from . import CUSTOMER_ID, TO_SEND, make_token, shipment
 from .conftest import FakeApi
 
 
@@ -115,7 +116,6 @@ async def test_parcels_renew_first(hass: HomeAssistant, api: FakeApi) -> None:
     items = await client.async_get_parcels()
     assert [x["barcode"] for x in items][:2] == ["MEEST0000001", "MEEST0000002"]
     assert api.renewals == 1
-    assert client.last_count == 4
 
     await client.async_get_parcels()
     assert api.renewals == 1
@@ -188,3 +188,38 @@ async def test_unexpected_body(
     api.items = ["nope"]  # type: ignore[list-item]
     with pytest.raises(ApiError):
         await client.async_get_parcels()
+
+
+async def test_to_send_list(hass: HomeAssistant, api: FakeApi) -> None:
+    api.to_send = [TO_SEND]
+    items = await _client(hass, api.new_session()).async_get_parcels(TO_SEND_FILTER)
+    assert [x["barcode"] for x in items] == ["MEEST0000005"]
+    assert api.requests[-1].query["from_me"] == "1"
+
+
+async def test_details(hass: HomeAssistant, api: FakeApi) -> None:
+    api.planned["1000001"] = "2026-12-23T00:00:00"
+    client = _client(hass, api.new_session())
+    details = await client.async_get_details("internal", "1000001")
+    assert details["delivery_date"] == "2026-12-23T00:00:00"
+    await client.async_get_details("external", "1000003")
+    assert api.requests[-1].path.endswith("/parcel/get-parcel-ext")
+
+
+async def test_details_renew_on_rejected_access(
+    hass: HomeAssistant, api: FakeApi
+) -> None:
+    client = _client(hass, api.new_session(), make_token())
+    await client.async_get_details("internal", "1000001")
+    assert api.renewals == 1
+
+
+async def test_storage(hass: HomeAssistant, api: FakeApi) -> None:
+    api.storage["1000002"] = "2026-12-24"
+    client = _client(hass, api.new_session())
+    assert (await client.async_get_storage("internal", "1000002"))["dateNow"] == (
+        "2026-12-24"
+    )
+    # Not at a branch yet
+    with pytest.raises(ApiError):
+        await client.async_get_storage("internal", "1000001")

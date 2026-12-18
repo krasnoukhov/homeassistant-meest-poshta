@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 import re
 from typing import Any
@@ -23,36 +23,41 @@ RETURNED = "returned"
 REFUSED = "refused"
 OTHER = "other"
 
-# Statuses as the site names them: (name, category). Domestic ("internal")
-# parcels number them one way, international ("external") ones another.
-DOMESTIC: dict[int, tuple[str, str]] = {
-    1: ("Не створено", CREATED),
-    2: ("Створено", CREATED),
-    3: ("В дорозі", IN_TRANSIT),
-    4: ("Готове до видачі", READY),
-    5: ("В дорозі", IN_TRANSIT),
-    6: ("Отримано", RECEIVED),
-    7: ("Відмова", REFUSED),
-    8: ("Повернено", RETURNED),
-    9: ("В дорозі", IN_TRANSIT),
-    10: ("Видалено", OTHER),
-    11: ("В дорозі", IN_TRANSIT),
-    12: ("Втрачено", OTHER),
-    14: ("Повернено в Україну", RETURNED),
-    15: ("Утилізовано", OTHER),
+INCOMING = "incoming"
+SENT = "sent"
+
+# Statuses as the site names them, with our English: (name, English,
+# category). Domestic ("internal") parcels number them one way, international
+# ("external") ones another.
+DOMESTIC: dict[int, tuple[str, str, str]] = {
+    1: ("Не створено", "Not created", CREATED),
+    2: ("Створено", "Created", CREATED),
+    3: ("В дорозі", "On the way", IN_TRANSIT),
+    4: ("Готове до видачі", "Ready for pickup", READY),
+    5: ("В дорозі", "On the way", IN_TRANSIT),
+    6: ("Отримано", "Received", RECEIVED),
+    7: ("Відмова", "Refused", REFUSED),
+    8: ("Повернено", "Returned", RETURNED),
+    9: ("В дорозі", "On the way", IN_TRANSIT),
+    10: ("Видалено", "Deleted", OTHER),
+    11: ("В дорозі", "On the way", IN_TRANSIT),
+    12: ("Втрачено", "Lost", OTHER),
+    14: ("Повернено в Україну", "Returned to Ukraine", RETURNED),
+    15: ("Утилізовано", "Disposed of", OTHER),
 }
-INTERNATIONAL: dict[int, tuple[str, str]] = {
-    2: ("Створено", CREATED),
-    6: ("Отримано", RECEIVED),
-    7: ("Відмова", REFUSED),
-    8: ("Повернення", RETURNED),
-    11: ("В дорозі Україною", IN_TRANSIT),
-    13: ("Відправлено з України", IN_TRANSIT),
-    14: ("Прибуло в Україну", IN_TRANSIT),
+INTERNATIONAL: dict[int, tuple[str, str, str]] = {
+    2: ("Створено", "Created", CREATED),
+    6: ("Отримано", "Received", RECEIVED),
+    7: ("Відмова", "Refused", REFUSED),
+    8: ("Повернення", "Being returned", RETURNED),
+    11: ("В дорозі Україною", "On the way in Ukraine", IN_TRANSIT),
+    13: ("Відправлено з України", "Sent from Ukraine", IN_TRANSIT),
+    14: ("Прибуло в Україну", "Arrived in Ukraine", IN_TRANSIT),
 }
+UNKNOWN = ("Невідомо", "Unknown", OTHER)
 # The site's map has no "ready" for international parcels; they're assumed to
 # use the domestic codes for the rest, 4 included
-COURIER_READY = "Готове до доставки"
+COURIER_READY = ("Готове до доставки", "Ready for delivery")
 
 # "Партнерське №119 м.Крихівці, вул. Слобідська, 2"; "№0 м.Львів, …" stands
 # for an international parcel's branch not known yet
@@ -61,6 +66,7 @@ BRANCH = re.compile(
     r"(?:(?:смт|с-ще|м|с)(?:\.\s*|\s+))?(?P<place>[^,]+?)\s*(?:,\s*(?P<address>.+))?$"
 )
 UNKNOWN_BRANCH = "Unknown branch"
+UNKNOWN_BRANCH_ID = "unknown"
 
 
 @dataclass(frozen=True)
@@ -82,12 +88,11 @@ class Branch:
 
 @dataclass(frozen=True)
 class Parcel:
-    """An incoming parcel, carrier independent."""
+    """An incoming parcel, or one to send."""
 
     id: str
     number: str
     status_code: str
-    status_name: str
     category: str
     international: bool
     # recipientAddressType: "branch", or "address" for the courier
@@ -101,39 +106,77 @@ class Parcel:
     origin: str | None = None
     declared_value: float | None = None
     to_pay: float | None = None
+    description: str | None = None
+    recipient: str | None = None
+    # From the parcel's page, not the list: see the coordinator
+    expected: datetime | None = None
+    returns_on: datetime | None = None
+    # INCOMING, or SENT for one made in the account and not handed over
+    direction: str = INCOMING
 
     @property
     def key(self) -> str:
         """Tells parcels apart, also in storage."""
-        return self.id
+        return self.id if self.direction == INCOMING else f"{SENT}:{self.id}"
+
+    @property
+    def kind(self) -> str:
+        """The API's type: internal (domestic) or external."""
+        return self.id.partition(":")[0]
+
+    @property
+    def shipment_id(self) -> str:
+        return self.id.partition(":")[2]
 
     @property
     def ready(self) -> bool:
         """Waiting at its branch."""
-        return self.category == READY and self.delivery == "branch"
+        return (
+            self.direction == INCOMING
+            and self.category == READY
+            and self.delivery == "branch"
+        )
 
     @property
     def in_transit(self) -> bool:
         """On its way, a courier's ready-to-deliver one too."""
-        return self.category == IN_TRANSIT or (
-            self.category == READY and self.delivery != "branch"
+        return self.direction == INCOMING and (
+            self.category == IN_TRANSIT
+            or (self.category == READY and self.delivery != "branch")
         )
 
     @property
-    def details(self) -> dict[str, Any]:
+    def to_send(self) -> bool:
+        return self.direction == SENT and self.category == CREATED
+
+    def status(self, english: bool = False) -> str:
+        code = int(self.status_code) if self.status_code.isdigit() else None
+        name, name_en, _ = _known(code, self.kind == "external")
+        if self.category == READY and self.delivery != "branch":
+            name, name_en = COURIER_READY
+        return name_en if english else name
+
+    def details(self, english: bool = False) -> dict[str, Any]:
         """What the sensors' details attribute and the status event show."""
         branch = self.branch
+        origin = self.origin
+        if english and origin:
+            origin = translit(origin, UkrainianKMU)
         return {
             "number": self.number,
             "order_number": self.order_number,
-            "status": self.status_name,
+            "status": self.status(english),
             "status_code": self.status_code,
             "category": self.category,
+            "description": self.description,
             "created": _iso(self.created),
             "sent": _iso(self.sent),
+            "expected": _iso(self.expected),
             "received": _iso(self.received),
+            "returns_on": _iso(self.returns_on),
             "sender": self.sender,
-            "from": self.origin,
+            "recipient": self.recipient,
+            "from": origin,
             "to": branch.title if branch else None,
             "address": branch.address if branch else None,
             "international": self.international,
@@ -141,27 +184,33 @@ class Parcel:
             "to_pay": self.to_pay,
         }
 
+    def with_dates(
+        self, expected: datetime | None, returns_on: datetime | None
+    ) -> Parcel:
+        return replace(self, expected=expected, returns_on=returns_on)
+
     def as_dict(self) -> dict[str, Any]:
         """For storage."""
         return {
             **asdict(self),
-            "created": _iso(self.created),
-            "sent": _iso(self.sent),
-            "received": _iso(self.received),
+            **{key: _iso(getattr(self, key)) for key in DATES},
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Parcel:
+        # Skips what older versions stored and this one doesn't have
+        known = {field.name for field in fields(cls)}
         branch = data.get("branch")
         return cls(
             **{
-                **data,
+                **{key: value for key, value in data.items() if key in known},
                 "branch": Branch(**branch) if branch else None,
-                "created": _from_iso(data.get("created")),
-                "sent": _from_iso(data.get("sent")),
-                "received": _from_iso(data.get("received")),
+                **{key: _from_iso(data.get(key)) for key in DATES},
             }
         )
+
+
+DATES = ("created", "sent", "received", "expected", "returns_on")
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -194,16 +243,26 @@ def _amount(value: Any) -> float | None:
         return None
 
 
-def _status(code: Any, international: bool, delivery: str) -> tuple[str, str]:
-    if isinstance(code, bool) or not isinstance(code, int):
-        return "Невідомо", OTHER
+def _known(code: int | None, international: bool) -> tuple[str, str, str]:
+    if code is None:
+        return UNKNOWN
     known = (INTERNATIONAL.get(code) if international else None) or DOMESTIC.get(code)
-    if known is None:
-        return "Невідомо", OTHER
-    name, category = known
-    if category == READY and delivery != "branch":
-        name = COURIER_READY
-    return name, category
+    return known or UNKNOWN
+
+
+def parse_date(value: Any) -> datetime | None:
+    """A date from a parcel's page: ISO, with or without a time, or dd.mm.yyyy."""
+    text = _str(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(text, "%d.%m.%Y")
+        except ValueError:
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=TZ)
 
 
 def _branch(item: dict[str, Any], delivery: str) -> Branch | None:
@@ -224,7 +283,7 @@ def _branch(item: dict[str, Any], delivery: str) -> Branch | None:
         return Branch(id=text, number=None, place=text)
     if place := _str(item.get("recipientNP")):
         return Branch(id=place, number=None, place=place)
-    return Branch(id="unknown", number=None, place=UNKNOWN_BRANCH)
+    return Branch(id=UNKNOWN_BRANCH_ID, number=None, place=UNKNOWN_BRANCH)
 
 
 def _to_pay(item: dict[str, Any]) -> float | None:
@@ -238,7 +297,11 @@ def _to_pay(item: dict[str, Any]) -> float | None:
     return round(left, 2)
 
 
-def parse_parcel(item: Any) -> Parcel | None:
+def _name(person: Any) -> str:
+    return _str(person.get("name")) if isinstance(person, dict) else ""
+
+
+def parse_parcel(item: Any, direction: str = INCOMING) -> Parcel | None:
     """Map one shipment; None for what isn't one."""
     if not isinstance(item, dict):
         return None
@@ -250,14 +313,13 @@ def parse_parcel(item: Any) -> Parcel | None:
 
     international = kind == "external" or item.get("international") is True
     delivery = _str(item.get("recipientAddressType"))
-    name, category = _status(item.get("status"), kind == "external", delivery)
-    sender = item.get("sender")
-    sender_name = _str(sender.get("name")) if isinstance(sender, dict) else ""
+    code = item.get("status")
+    code = code if isinstance(code, int) and not isinstance(code, bool) else None
+    category = _known(code, kind == "external")[2]
     return Parcel(
         id=f"{kind}:{shipment_id}",
         number=number,
-        status_code=_str(item.get("status")),
-        status_name=name,
+        status_code=_str(code),
         category=category,
         international=international,
         delivery=delivery,
@@ -266,18 +328,21 @@ def parse_parcel(item: Any) -> Parcel | None:
         created=_date(item.get("createdAt")),
         sent=_date(item.get("firstDepartureStatusDate")),
         received=_date(item.get("receivedStatusDate")),
-        sender=sender_name or _str(item.get("company")) or None,
+        sender=_name(item.get("sender")) or _str(item.get("company")) or None,
         origin=_str(item.get("senderNP")) or None,
         declared_value=_amount(item.get("declaredValue")),
         to_pay=_to_pay(item),
+        description=_str(item.get("description")) or None,
+        recipient=_name(item.get("recipient")) or None,
+        direction=direction,
     )
 
 
-def parse_parcels(items: list[Any]) -> list[Parcel]:
+def parse_parcels(items: list[Any], direction: str = INCOMING) -> list[Parcel]:
     """Map shipments, dropping repeats of a parcel (pages can shift)."""
     parcels: dict[str, Parcel] = {}
     for item in items:
-        parcel = parse_parcel(item)
+        parcel = parse_parcel(item, direction)
         if parcel is not None:
             parcels.setdefault(parcel.key, parcel)
     return list(parcels.values())
@@ -293,9 +358,9 @@ def ready_by_branch(parcels: list[Parcel]) -> dict[str, list[Parcel]]:
 
 
 def incoming_branches(parcels: list[Parcel]) -> dict[str, Branch]:
-    """Branches parcels go to, whatever their status."""
+    """Branches incoming parcels go to, whatever their status."""
     return {
         parcel.branch.id: parcel.branch
         for parcel in parcels
-        if parcel.branch is not None
+        if parcel.branch is not None and parcel.direction == INCOMING
     }

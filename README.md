@@ -1,7 +1,7 @@
 # Home Assistant Meest integration
 
-Counts the Meest parcels waiting for you at a branch, one sensor per branch, and the ones
-still on their way. It reads your account in the Meest Office web cabinet
+Counts the Meest parcels waiting for you at a branch, one sensor per branch, the ones
+still on their way, and the ones you've made in the account but not handed over yet. It reads your account in the Meest Office web cabinet
 ([24.meest.com](https://24.meest.com/uk/my-parcels)), so parcels show up without typing
 in their numbers.
 
@@ -16,18 +16,34 @@ in their numbers.
   number of parcels there; the `parcels` attribute lists their numbers, `branch_number`
   and `address` tell the branch.
 - `sensor.meest_poshta_dmytro_incoming_parcels_in_transit` counts the parcels on their
-  way to you, a courier's ready-to-deliver ones included.
-- Both kinds have a `details` attribute: per parcel its number and order number, status
-  and status code, when it was created, sent and received, the sender and where from,
-  the branch it goes to, whether it's international, its declared value and what's left
-  to pay. It isn't kept in history.
+  way to you, a courier's ready-to-deliver ones included. With branches picked in
+  **Configure**, only the ones going there count.
+- `sensor.meest_poshta_dmytro_parcels_to_send` counts the parcels made in your account
+  (status 2, "Створено") that you haven't handed over yet. Parcels a shop makes for you
+  are in its account, not yours, so they never count here.
+- All of them have a `details` attribute: per parcel its number and order number,
+  status and status code, contents (`description`, as the sender typed it), when it was
+  created, sent, `expected` and received, `returns_on`, the sender and recipient, where
+  from, the branch it goes to, whether it's international, its declared value and what's
+  left to pay. It isn't kept in history. The two sensors above also have
+  `next_expected`, the earliest expected delivery. Dates are Kyiv times with their
+  offset.
+- `expected` is the planned delivery date the parcel's page shows, for parcels on their
+  way and to send. `returns_on` is the day Meest's storage of a parcel at its branch
+  ends, after which it goes back unless you extend it; Meest has it for domestic parcels
+  only. Each comes from one more request per parcel; if it fails, the parcel keeps the
+  last known date.
 - `sensor.meest_poshta_dmytro_last_update` tells when Meest last answered.
 - A `meest_poshta_parcel_status` event fires when a parcel's status changes or a new one
   shows up. Its data is the parcel's `details`, plus `entry_id`, `direction`
   (`incoming`) and `previous_status_code`. Statuses are remembered across restarts, so
   a restart neither repeats nor misses an event.
 - A branch's sensor appears with its first parcel and stays after you pick everything
-  up, as `unavailable` until the next one arrives.
+  up, at 0 until the next one arrives.
+- **Configure** picks the branches to have sensors for (none picks all of them), and
+  **Show in English**: statuses and the places parcels come from in English rather than
+  Meest's Ukrainian. It starts on for a new entry when Home Assistant isn't set to
+  Ukrainian.
 - While Meest doesn't answer, sensors keep the last known parcels for up to a day, also
   across a Home Assistant restart.
 - Signing in here doesn't sign the Meest app out.
@@ -104,6 +120,6 @@ own outages don't ask for a new token; the integration just tries again.
 
 ## Diagnostics
 
-Diagnostics show the last HTTP status, how many records Meest returned, parcel counts
-and statuses, the tokens' expiry and a short fingerprint of each. They don't include the
+Diagnostics show the last HTTP status, how many records Meest returned, parcel counts,
+statuses and how many parcels have dates, the tokens' expiry and a short fingerprint of each. They don't include the
 tokens or any parcel.

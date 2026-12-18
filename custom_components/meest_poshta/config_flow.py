@@ -8,11 +8,21 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_NAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -29,8 +39,16 @@ from .api import (
     decode_token,
     get_session,
 )
-from .const import CONF_REFRESH_TOKEN, COOKIE_SITE, DOMAIN, LOGIN_URL
+from .const import (
+    CONF_BRANCHES,
+    CONF_ENGLISH,
+    CONF_REFRESH_TOKEN,
+    COOKIE_SITE,
+    DOMAIN,
+    LOGIN_URL,
+)
 from .coordinator import issue_id
+from .parcels import UNKNOWN_BRANCH_ID
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,6 +106,11 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return MeestOptionsFlow()
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -100,7 +123,9 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
                 data, errors = await _async_renew(self.hass, token)
                 if data is not None:
                     return self.async_create_entry(
-                        title=user_input[CONF_NAME], data=data
+                        title=user_input[CONF_NAME],
+                        data=data,
+                        options={CONF_ENGLISH: self.hass.config.language != "uk"},
                     )
 
         return self.async_show_form(
@@ -144,4 +169,59 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
                 "cookie_site": COOKIE_SITE,
                 "name": entry.title,
             },
+        )
+
+
+class MeestOptionsFlow(OptionsFlow):
+    """Pick the branches to have sensors for, and the language."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(
+                data={
+                    CONF_BRANCHES: user_input.get(CONF_BRANCHES, []),
+                    CONF_ENGLISH: user_input.get(CONF_ENGLISH, False),
+                }
+            )
+
+        entry = self.config_entry
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="not_loaded")
+
+        selected: list[str] = entry.options.get(CONF_BRANCHES, [])
+        branches = entry.runtime_data.known_branches
+        options = sorted(
+            (
+                SelectOptionDict(
+                    value=branch.id,
+                    label=" · ".join(x for x in (branch.title, branch.address) if x),
+                )
+                for branch in branches.values()
+                # Nothing to pick: parcels Meest names no place for
+                if branch.id != UNKNOWN_BRANCH_ID
+            ),
+            key=lambda x: x["label"],
+        )
+        # A picked branch Meest no longer lists stays pickable
+        options += [
+            SelectOptionDict(value=x, label=x) for x in selected if x not in branches
+        ]
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_BRANCHES, default=selected): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options,
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_ENGLISH, default=entry.options.get(CONF_ENGLISH, False)
+                    ): bool,
+                }
+            ),
         )

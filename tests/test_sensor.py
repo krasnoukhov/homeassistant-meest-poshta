@@ -15,6 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from custom_components.meest_poshta.const import (
+    CONF_BRANCHES,
+    CONF_ENGLISH,
     CONF_REFRESH_TOKEN,
     DOMAIN,
     EVENT_PARCEL_STATUS,
@@ -34,6 +36,8 @@ from . import (
     LAST_UPDATE_SENSOR,
     READY,
     RECEIVED,
+    TO_SEND,
+    TO_SEND_SENSOR,
     add_entry,
     make_token,
     setup_entry,
@@ -79,7 +83,7 @@ async def test_sensors(hass: HomeAssistant, api: FakeApi) -> None:
 async def test_branch_sensor_stays(
     hass: HomeAssistant, api: FakeApi, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Appears with its first ready parcel; unavailable once it's picked up."""
+    """Appears with its first ready parcel; 0 once it's picked up."""
     api.items = [IN_TRANSIT, ABROAD]
     await setup_entry(hass, api)
     assert hass.states.get(KYIV_SENSOR) is None
@@ -91,7 +95,7 @@ async def test_branch_sensor_stays(
 
     api.items = [shipment(READY, status=6)]
     await _poll(hass, freezer)
-    assert hass.states.get(KYIV_SENSOR).state == STATE_UNAVAILABLE
+    assert hass.states.get(KYIV_SENSOR).state == "0"
     assert hass.states.get(IN_TRANSIT_SENSOR).state == "0"
 
 
@@ -211,8 +215,91 @@ async def test_diagnostics(hass: HomeAssistant, api: FakeApi) -> None:
     assert diagnostics["ready"] == 1
     assert diagnostics["in_transit"] == 2
     assert diagnostics["statuses"] == [
-        "in_transit:14",
-        "in_transit:3",
-        "ready:4",
-        "received:6",
+        "incoming:in_transit:14",
+        "incoming:in_transit:3",
+        "incoming:ready:4",
+        "incoming:received:6",
     ]
+    assert diagnostics["records"] == {"incoming": 4, "sent": 0}
+    assert diagnostics["to_send"] == 0
+
+
+async def test_to_send(hass: HomeAssistant, api: FakeApi) -> None:
+    """Made in the account, not handed over: its own sensor, no branch sensor."""
+    api.to_send = [TO_SEND]
+    api.planned["1000005"] = "2026-12-23T00:00:00"
+    await setup_entry(hass, api)
+
+    state = hass.states.get(TO_SEND_SENSOR)
+    assert state.state == "1"
+    assert state.attributes["parcels"] == ["MEEST0000005"]
+    [details] = state.attributes["details"]
+    assert details["recipient"] == "Друг"
+    assert details["description"] == "Реле"
+    assert details["expected"] == "2026-12-23T00:00:00+02:00"
+    assert state.attributes["next_expected"] == "2026-12-23T00:00:00+02:00"
+    assert hass.states.get(IN_TRANSIT_SENSOR).state == "2"
+    assert (
+        hass.states.get("sensor.meest_poshta_dmytro_delivered_parcels_in_trostianets_5")
+        is None
+    )
+
+
+async def test_dates(
+    hass: HomeAssistant, api: FakeApi, freezer: FrozenDateTimeFactory
+) -> None:
+    """Planned delivery for parcels on their way, storage end at a branch."""
+    api.planned["1000001"] = "2026-12-23T00:00:00"
+    api.storage["1000002"] = "2026-12-24"
+    await setup_entry(hass, api)
+
+    transit = hass.states.get(IN_TRANSIT_SENSOR)
+    assert [x["expected"] for x in transit.attributes["details"]] == [
+        "2026-12-23T00:00:00+02:00",
+        None,
+    ]
+    assert transit.attributes["next_expected"] == "2026-12-23T00:00:00+02:00"
+    kyiv = hass.states.get(KYIV_SENSOR)
+    assert kyiv.attributes["details"][0]["returns_on"] == "2026-12-24T00:00:00+02:00"
+
+    # A failed page keeps the last dates; the list still updates
+    api.details_status = 500
+    api.storage.clear()
+    await _poll(hass, freezer)
+    transit = hass.states.get(IN_TRANSIT_SENSOR)
+    assert transit.attributes["details"][0]["expected"] == "2026-12-23T00:00:00+02:00"
+    kyiv = hass.states.get(KYIV_SENSOR)
+    assert kyiv.attributes["details"][0]["returns_on"] == "2026-12-24T00:00:00+02:00"
+
+
+async def test_options(hass: HomeAssistant, api: FakeApi) -> None:
+    """Branches picked: others' sensors go unavailable and their parcels don't count."""
+    entry = await setup_entry(hass, api)
+    assert hass.states.get(IN_TRANSIT_SENSOR).state == "2"
+
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_BRANCHES: ["Одеса"], CONF_ENGLISH: True}
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(KYIV_SENSOR).state == STATE_UNAVAILABLE
+    transit = hass.states.get(IN_TRANSIT_SENSOR)
+    assert transit.attributes["parcels"] == ["CR000000003PL"]
+    assert transit.attributes["details"][0]["status"] == "Arrived in Ukraine"
+
+
+async def test_saved_token_no_reload(
+    hass: HomeAssistant, api: FakeApi, freezer: FrozenDateTimeFactory
+) -> None:
+    """Saving a renewed token updates the entry; only new options reload it."""
+    entry = await setup_entry(hass, api)
+    coordinator = entry.runtime_data
+    freezer.tick(timedelta(hours=23, minutes=30))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert api.renewals == 2
+    assert entry.runtime_data is coordinator
+
+    hass.config_entries.async_update_entry(entry, options={CONF_ENGLISH: True})
+    await hass.async_block_till_done()
+    assert entry.runtime_data is not coordinator
