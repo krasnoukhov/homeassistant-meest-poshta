@@ -9,6 +9,8 @@ on:
 jobs:
   hacs:
     name: HACS Action
+    # The action validates public repositories only
+    if: ${{ !github.event.repository.private }}
     runs-on: "ubuntu-latest"
     steps:
       - name: HACS Action

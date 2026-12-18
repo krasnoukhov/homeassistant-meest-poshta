@@ -11,5 +11,7 @@ UPDATE_INTERVAL = timedelta(minutes=15)
 STALE_AFTER = timedelta(days=1)
 
 LOGIN_URL = "https://24.meest.com/uk/my-parcels"
+# Where the browser lists the cookie
+COOKIE_SITE = "https://24.meest.com"
 
 EVENT_PARCEL_STATUS = f"{DOMAIN}_parcel_status"

@@ -29,7 +29,7 @@ from .api import (
     decode_token,
     get_session,
 )
-from .const import CONF_REFRESH_TOKEN, DOMAIN, LOGIN_URL
+from .const import CONF_REFRESH_TOKEN, COOKIE_SITE, DOMAIN, LOGIN_URL
 from .coordinator import issue_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,7 +109,10 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
                 USER_SCHEMA, {CONF_NAME: (user_input or {}).get(CONF_NAME)}
             ),
             errors=errors,
-            description_placeholders={"login_url": LOGIN_URL},
+            description_placeholders={
+                "login_url": LOGIN_URL,
+                "cookie_site": COOKIE_SITE,
+            },
         )
 
     async def async_step_reauth(
@@ -136,5 +139,9 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reauth_confirm",
             data_schema=TOKEN_SCHEMA,
             errors=errors,
-            description_placeholders={"login_url": LOGIN_URL, "name": entry.title},
+            description_placeholders={
+                "login_url": LOGIN_URL,
+                "cookie_site": COOKIE_SITE,
+                "name": entry.title,
+            },
         )
