@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "1. Open [24.meest.com]({login_url}) in a private window and sign in with your phone number.\n2. Open the browser's developer tools → **Application** → **Cookies** → `https://24.meest.com`.\n3. Copy the value of `refresh_token` here. The whole cookie line works too.\n4. Close the window without signing out: Home Assistant takes this session over, and signing out would end it.\n\nThe session lasts 7 days and Home Assistant renews it every day, so it asks again only after a week offline. The Meest app and your other sign-ins stay signed in.",
+        "data": {
+          "name": "Name",
+          "refresh_token": "refresh_token"
+        },
+        "data_description": {
+          "name": "Whose account this is, e.g. Dmytro. Sensor names start with Meest and this name."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Meest again",
+        "description": "Meest no longer accepts the session of **{name}**.\n\n1. Open [24.meest.com]({login_url}) in a private window and sign in with your phone number.\n2. Open the browser's developer tools → **Application** → **Cookies** → `https://24.meest.com`.\n3. Copy the value of `refresh_token` here. The whole cookie line works too.\n4. Close the window without signing out: Home Assistant takes this session over, and signing out would end it.",
+        "data": {
+          "refresh_token": "refresh_token"
+        }
+      }
+    },
+    "error": {
+      "invalid_token": "This isn't a Meest refresh_token.",
+      "token_expired": "This token has expired. Sign in again for a new one.",
+      "invalid_auth": "Meest rejected the token. It works only once: if the browser already renewed it, sign in again in a private window.",
+      "cannot_connect": "Failed to connect to Meest.",
+      "api_error": "Meest refused the request. Try again later.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This Meest account is already set up.",
+      "reauth_successful": "Signed in again.",
+      "wrong_account": "This token belongs to another Meest account."
+    }
+  },
+  "issues": {
+    "reauth_required": {
+      "title": "Sign in to Meest again for {name}",
+      "description": "Meest no longer accepts the session of **{name}**, so its parcels aren't updated. It ends after 7 days without Home Assistant renewing it, or on signing out of that session.\n\nSign in at [24.meest.com]({login_url}) in a private window, then open **Settings → Devices & services → Meest**, choose **Reconfigure** and paste the new `refresh_token` from the browser's cookies."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+"""Constants for the Meest integration."""
+
+from datetime import timedelta
+
+DOMAIN = "meest_poshta"
+
+CONF_REFRESH_TOKEN = "refresh_token"
+
+UPDATE_INTERVAL = timedelta(minutes=15)
+# Keep the last known parcels through outages up to this long
+STALE_AFTER = timedelta(days=1)
+
+LOGIN_URL = "https://24.meest.com/uk/my-parcels"
+
+EVENT_PARCEL_STATUS = f"{DOMAIN}_parcel_status"
