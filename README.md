@@ -88,8 +88,10 @@ automation:
 
 ## Installation
 
-Add `https://github.com/krasnoukhov/homeassistant-meest-poshta` to HACS as a custom
-repository (type **Integration**), install **Meest** and restart Home Assistant.
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=krasnoukhov&repository=homeassistant-meest-poshta&category=Integration)
+
+Open the repository in HACS with the button above, or search HACS for **Meest** and pick
+`krasnoukhov/homeassistant-meest-poshta`. Download it and restart Home Assistant.
 
 The domain is `meest_poshta`, so it can sit next to
 [ha-meest](https://github.com/ha-parcel-integrations/ha-meest), which uses `meest`.
