@@ -7,7 +7,11 @@ from typing import Any
 
 import aiohttp
 from freezegun.api import FrozenDateTimeFactory
-from pytest_homeassistant.common import async_capture_events, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_fire_time_changed,
+)
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ACCESS_TOKEN, STATE_UNAVAILABLE
@@ -46,6 +50,14 @@ from . import (
 from .conftest import FakeApi
 
 ODESA_SENSOR = "sensor.meest_poshta_dmytro_delivered_parcels_in_odesa"
+
+
+async def _set_options(
+    hass: HomeAssistant, entry: MockConfigEntry, options: dict[str, Any]
+) -> None:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(result["flow_id"], options)
+    await hass.async_block_till_done()
 
 
 async def _poll(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
@@ -277,10 +289,7 @@ async def test_options(hass: HomeAssistant, api: FakeApi) -> None:
     entry = await setup_entry(hass, api)
     assert hass.states.get(IN_TRANSIT_SENSOR).state == "2"
 
-    hass.config_entries.async_update_entry(
-        entry, options={CONF_BRANCHES: ["Одеса"], CONF_ENGLISH: True}
-    )
-    await hass.async_block_till_done()
+    await _set_options(hass, entry, {CONF_BRANCHES: ["Одеса"], CONF_ENGLISH: True})
 
     assert hass.states.get(KYIV_SENSOR).state == STATE_UNAVAILABLE
     transit = hass.states.get(IN_TRANSIT_SENSOR)
@@ -300,6 +309,28 @@ async def test_saved_token_no_reload(
     assert api.renewals == 2
     assert entry.runtime_data is coordinator
 
-    hass.config_entries.async_update_entry(entry, options={CONF_ENGLISH: True})
-    await hass.async_block_till_done()
+    await _set_options(hass, entry, {CONF_ENGLISH: True})
     assert entry.runtime_data is not coordinator
+
+
+async def test_reload(
+    hass: HomeAssistant, api: FakeApi, freezer: FrozenDateTimeFactory
+) -> None:
+    """A reloaded entry still reaches Meest, and so does another account's."""
+    api.access = access = make_token(expires_in=timedelta(hours=20))
+    entry = await setup_entry(hass, api, access=access)
+    other = await setup_entry(
+        hass,
+        api,
+        refresh=make_token(customer="2000002"),
+        access=access,
+        title="Olena",
+        customer="2000002",
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await _poll(hass, freezer)
+    for each in (entry, other):
+        assert each.state is ConfigEntryState.LOADED
+        assert each.runtime_data.last_update_success

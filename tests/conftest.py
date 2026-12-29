@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from aiohttp import ClientSession
 import pytest
 from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
 )
 from yarl import URL
+
+from homeassistant.core import HomeAssistant
 
 from custom_components.meest_poshta.api import (
     DETAILS_EXT_URL,
@@ -138,8 +141,34 @@ class FakeApi:
 
 
 @pytest.fixture
-def api(aioclient_mock: AiohttpClientMocker) -> FakeApi:
-    """Answer the integration's session (aioclient_mock replaces it)."""
+def api(
+    aioclient_mock: AiohttpClientMocker, monkeypatch: pytest.MonkeyPatch
+) -> FakeApi:
+    """Answer the integration's sessions.
+
+    aioclient_mock's own never close; these do when Home Assistant's would, and
+    then refuse requests.
+    """
+
+    def create_session(
+        hass: HomeAssistant, *args: Any, auto_cleanup_method: Any = None, **kwargs: Any
+    ) -> ClientSession:
+        session = aioclient_mock.create_session(hass.loop)
+
+        async def request(*args: Any, **kwargs: Any) -> AiohttpClientMockResponse:
+            if session.closed:
+                raise RuntimeError("Session is closed")
+            return await aioclient_mock.match_request(*args, **kwargs)
+
+        object.__setattr__(session, "_request", request)
+        if auto_cleanup_method is not None:
+            auto_cleanup_method(hass, session)
+        return session
+
+    monkeypatch.setattr(
+        "homeassistant.helpers.aiohttp_client._async_create_clientsession",
+        create_session,
+    )
     fake = FakeApi(aioclient_mock)
     aioclient_mock.post(REFRESH_URL, side_effect=fake.refresh)
     aioclient_mock.get(PARCELS_URL, side_effect=fake.parcels)

@@ -22,8 +22,8 @@ from custom_components.meest_poshta.api import (
     Token,
     TokenExpired,
     clean,
+    create_session,
     decode_token,
-    get_session,
 )
 
 from . import CUSTOMER_ID, TO_SEND, make_token, shipment
@@ -38,7 +38,7 @@ def _client(
             saved.append((refresh.value, access.value if access else None))
 
     return MeestClient(
-        get_session(hass),
+        create_session(hass),
         decode_token(refresh),
         decode_token(access) if access else None,
         on_tokens,
