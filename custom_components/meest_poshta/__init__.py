@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 
-from .api import InvalidToken, MeestClient, Token, decode_token, get_session
+from .api import InvalidToken, MeestClient, Token, create_session, decode_token
 from .const import CONF_REFRESH_TOKEN, DOMAIN
 from .coordinator import (
     MeestConfigEntry,
@@ -48,7 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MeestConfigEntry) -> boo
             },
         )
 
-    client = MeestClient(get_session(hass), refresh, access, _save_tokens)
+    client = MeestClient(create_session(hass), refresh, access, _save_tokens)
     coordinator = MeestCoordinator(hass, entry, client)
     await coordinator.async_load()
     try:
@@ -67,14 +67,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: MeestConfigEntry) -> boo
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    options = dict(entry.options)
-
-    async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-        # Also called for each saved token: reload only for new options
-        if entry.options != options:
-            await hass.config_entries.async_reload(entry.entry_id)
-
-    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
 
 

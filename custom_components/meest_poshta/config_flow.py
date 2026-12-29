@@ -14,6 +14,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_NAME
 from homeassistant.core import HomeAssistant, callback
@@ -36,8 +37,8 @@ from .api import (
     MeestClient,
     Token,
     clean,
+    create_session,
     decode_token,
-    get_session,
 )
 from .const import (
     CONF_BRANCHES,
@@ -82,7 +83,7 @@ async def _async_renew(
 
     Returns the data to store, or the form errors.
     """
-    client = MeestClient(get_session(hass), token)
+    client = MeestClient(create_session(hass), token)
     try:
         await client.async_validate()
     except AuthFailed:
@@ -172,7 +173,7 @@ class MeestConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class MeestOptionsFlow(OptionsFlow):
+class MeestOptionsFlow(OptionsFlowWithReload):
     """Pick the branches to have sensors for, and the language."""
 
     async def async_step_init(

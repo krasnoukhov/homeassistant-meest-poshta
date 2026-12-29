@@ -78,13 +78,17 @@ def shipment(base: dict[str, Any] = READY, **changes: Any) -> dict[str, Any]:
 
 
 def add_entry(
-    hass: HomeAssistant, refresh: str, access: str | None = None
+    hass: HomeAssistant,
+    refresh: str,
+    access: str | None = None,
+    title: str = "Dmytro",
+    customer: str = CUSTOMER_ID,
 ) -> MockConfigEntry:
-    """Add a Dmytro entry."""
+    """Add an entry, Dmytro's by default."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        title="Dmytro",
-        unique_id=CUSTOMER_ID,
+        title=title,
+        unique_id=customer,
         data={CONF_REFRESH_TOKEN: refresh, CONF_ACCESS_TOKEN: access},
     )
     entry.add_to_hass(hass)

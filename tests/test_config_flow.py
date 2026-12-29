@@ -130,6 +130,20 @@ async def test_reauth(hass: HomeAssistant, api: FakeApi) -> None:
     assert hass.states.get(KYIV_SENSOR).state == "1"
 
 
+async def test_reauth_after_failed_setup(hass: HomeAssistant, api: FakeApi) -> None:
+    """The session ended while Home Assistant was off."""
+    entry = await setup_entry(hass, api, refresh=make_token())
+    assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+    [flow] = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_REFRESH_TOKEN: api.new_session()}
+    )
+    await hass.async_block_till_done()
+    assert result["reason"] == "reauth_successful"
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+
+
 async def test_reauth_wrong_account(hass: HomeAssistant, api: FakeApi) -> None:
     entry = await setup_entry(hass, api)
     result = await entry.start_reauth_flow(hass)

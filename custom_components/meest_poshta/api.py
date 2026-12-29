@@ -24,7 +24,6 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.util import dt as dt_util
-from homeassistant.util.hass_dict import HassKey
 
 API_URL = "https://24.meest.com/api/v1"
 REFRESH_URL = f"{API_URL}/jwt/refresh"
@@ -128,20 +127,14 @@ def decode_token(value: str) -> Token:
 
 type TokensCallback = Callable[[Token, Token | None], None]
 
-SESSION: HassKey[aiohttp.ClientSession] = HassKey("meest_poshta_session")
 
-
-def get_session(hass: HomeAssistant) -> aiohttp.ClientSession:
-    """The integration's session, without cookies.
+def create_session(hass: HomeAssistant) -> aiohttp.ClientSession:
+    """A new session without cookies; HA closes it when the entry unloads.
 
     HA's shared session keeps cookies, so it would also send the
     refresh_token Meest set last, revoked or another entry's.
     """
-    if (session := hass.data.get(SESSION)) is None:
-        session = hass.data[SESSION] = async_create_clientsession(
-            hass, cookie_jar=aiohttp.DummyCookieJar()
-        )
-    return session
+    return async_create_clientsession(hass, cookie_jar=aiohttp.DummyCookieJar())
 
 
 class MeestClient:
